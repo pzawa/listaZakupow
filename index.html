@@ -51,6 +51,11 @@
     #todo li.dragging .handle { cursor: grabbing; color: var(--accent); }
     body.is-dragging { user-select: none; -webkit-user-select: none; }
     .del { background: none; border: 0; font-size: 1.2rem; color: var(--danger); cursor: pointer; padding: 8px; }
+    .edit, .save { background: none; border: 0; color: #9aa6bd; padding: 8px; display: flex;
+                   align-items: center; cursor: pointer; }
+    .edit:hover, .edit:focus-visible { color: var(--accent); }
+    .save { color: var(--accent); }
+    li input.edit-input { margin: 4px; padding: 9px 10px; font-size: 1.05rem; }
     .section { display: flex; justify-content: space-between; align-items: center;
                margin: 20px 0 8px; color: var(--muted); font-size: .9rem; }
     .section button { background: none; border: 0; color: var(--danger); cursor: pointer; font-size: .9rem; }
@@ -216,8 +221,8 @@
       unsubs.push(onSnapshot(query(itemsCol, orderBy("createdAt", "asc")), (snap) => {
         currentItems = snap.docs.map((d) => ({ id: d.id, ...d.data() }))
           .sort((a, b) => sortKey(a) - sortKey(b));
-        // W trakcie przeciągania nie przebudowujemy listy – odświeżymy ją po upuszczeniu
-        if (!drag) render();
+        // W trakcie przeciągania i edycji nazwy nie przebudowujemy listy – odświeżymy ją po zakończeniu
+        if (!drag && !editing) render();
       }));
       unsubs.push(onSnapshot(productsCol, (snap) => {
         products = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
@@ -305,19 +310,85 @@
       const span = document.createElement("span");
       span.textContent = item.name;
       label.append(cb, span);
+      const edit = document.createElement("button");
+      edit.type = "button";
+      edit.className = "edit";
+      edit.innerHTML = EDIT_ICON;
+      edit.title = "Zmień nazwę";
+      edit.setAttribute("aria-label", `Zmień nazwę: ${item.name}`);
+      edit.addEventListener("click", () => startEdit(li, item));
       const del = document.createElement("button");
       del.className = "del";
       del.title = "Usuń";
       del.textContent = "✕";
       del.addEventListener("click", () => deleteDoc(doc(db, "items", item.id)));
-      li.append(label, ...(handle ? [handle] : []), del);
+      li.append(label, edit, ...(handle ? [handle] : []), del);
       return li;
+    }
+
+    // ---------- Edycja nazwy produktu ----------
+    // id edytowanego produktu; w tym czasie snapshot nie przebudowuje listy (zgubiłby pole edycji)
+    let editing = null;
+
+    function startEdit(li, item) {
+      if (editing || drag) return;
+      editing = item.id;
+      const input = document.createElement("input");
+      input.type = "text";
+      input.className = "edit-input";
+      input.value = item.name;
+      input.maxLength = 200;
+      input.enterKeyHint = "done";
+      input.setAttribute("aria-label", `Nowa nazwa: ${item.name}`);
+      const save = document.createElement("button");
+      save.type = "button";
+      save.className = "save";
+      save.innerHTML = SAVE_ICON;
+      save.title = "Zapisz";
+      save.setAttribute("aria-label", "Zapisz nazwę");
+      // Klik w ✓ nie zabiera fokusu z pola, więc zapis nie odpala się dwa razy przez "blur"
+      save.addEventListener("pointerdown", (e) => e.preventDefault());
+      save.addEventListener("click", () => finish(true));
+      li.replaceChildren(input, save);
+
+      let finished = false;
+      function finish(ok) {
+        if (finished) return;
+        finished = true;
+        editing = null;
+        const name = input.value.trim().replace(/\s+/g, " ");
+        if (ok && name && name !== item.name) {
+          // Od razu podmieniamy nazwę lokalnie, żeby nie mignęła stara przed snapshotem
+          const local = currentItems.find((i) => i.id === item.id);
+          if (local) local.name = name;
+          updateDoc(doc(db, "items", item.id), { name }).catch(() => {});
+          rememberProduct(name);
+        }
+        const hadFocus = document.activeElement === input;
+        render();
+        if (hadFocus) document.querySelector(`li[data-id="${CSS.escape(item.id)}"] .edit`)?.focus();
+      }
+
+      input.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") { e.preventDefault(); finish(true); }
+        else if (e.key === "Escape") { e.preventDefault(); finish(false); }
+      });
+      // Kliknięcie obok (albo "Gotowe" na klawiaturze telefonu) zapisuje zmianę
+      input.addEventListener("blur", () => finish(true));
+      input.focus();
+      input.select();
     }
 
     // Strzałki w górę i w dół (SVG, żeby wyglądały tak samo na każdym telefonie)
     const MOVE_ICON = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
       stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
       <path d="M8 3v18M4 7l4-4 4 4M16 21V3M12 17l4 4 4-4"/></svg>`;
+    const EDIT_ICON = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>`;
+    const SAVE_ICON = `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M5 12l5 5L20 7"/></svg>`;
 
     function render() {
       const todo = currentItems.filter((i) => !i.done);
@@ -368,7 +439,7 @@
     let drag = null;
 
     function startDrag(e, li) {
-      if (drag || (e.pointerType === "mouse" && e.button !== 0)) return;
+      if (drag || editing || (e.pointerType === "mouse" && e.button !== 0)) return;
       e.preventDefault();
       e.currentTarget.setPointerCapture(e.pointerId);
       drag = { li, id: li.dataset.id, y: e.clientY, pointerId: e.pointerId };
